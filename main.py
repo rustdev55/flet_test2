@@ -25,7 +25,7 @@ import flet as ft
 # ----------------------------------------------------------------------------
 # CONFIG
 # ----------------------------------------------------------------------------
-BOT_TOKEN = ""                      # <-- put your token here (or send /token later)
+BOT_TOKEN = "9009173760:AAE9jWKIlSZr-eF0pMhBPpJbUvI63a-av00"                      # <-- put your token here (or send /token later)
 API_ROOT = "https://api.telegram.org/bot"
 
 TG_LIMIT = 45 * 1024 * 1024         # above this we use gofile
