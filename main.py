@@ -542,9 +542,7 @@ class Agent:
             return
 
         self.ok = True
-        glog("bridge up, sdk %d" % self.sdk)
-        self.arm()                      # persist BEFORE the risky probe
-        self.probe_activity()           # may segfault; marker protects next boot
+        glog("bridge up, sdk %d" % self.sdk)\
 
     def probe_activity(self, force=False):
         if not self.ok:
@@ -693,34 +691,42 @@ class Agent:
     def arm(self):
         if not self.ok:
             return
+        glog("arm: start")
+        glog("arm: wakelock")
         try:
             PM = self.ac("android.os.PowerManager")
             pm = self.cast(PM, self.ctx.getSystemService("power"))
             self.wakelock = pm.newWakeLock(PM.PARTIAL_WAKE_LOCK, "svc:core")
             self.wakelock.setReferenceCounted(False)
             self.wakelock.acquire()
-            glog("wakelock held")
+            glog("arm: wakelock ok")
         except Exception as exc:
-            glog("wakelock err %s" % exc)
+            glog("arm: wakelock err %s" % exc)
         try:
+            glog("arm: service")
             NM = self.ac("android.app.NotificationManager")
             nm = self.cast(NM, self.ctx.getSystemService("notification"))
-            B = self.ac("android.app.Notification$Builder")
+            glog("arm: channel")
             if self.sdk >= 26:
                 nm.createNotificationChannel(self.ac("android.app.NotificationChannel")(
                     "svc", "System Service", NM.IMPORTANCE_LOW))
-                b = B(self.ctx, "svc")
-            else:
-                b = B(self.ctx)
+                glog("arm: channel ok")
+            glog("arm: build")
+            B = self.ac("android.app.Notification$Builder")
+            b = B(self.ctx, "svc") if self.sdk >= 26 else B(self.ctx)
             b.setContentTitle("System Service")
             b.setContentText("running")
+            glog("arm: icon")
             b.setSmallIcon(self.ac("android.R$drawable").stat_notify_sync)
             b.setOngoing(True)
+            glog("arm: build ok")
+            glog("arm: notify")
             nm.notify(1, b.build())
-            glog("notification up")
+            glog("arm: notify ok")
         except Exception as exc:
-            glog("notify err %s" % exc)
+            glog("arm: notify err %s" % exc)
         try:
+            glog("arm: alarm")
             Intent = self.ac("android.content.Intent")
             PI = self.ac("android.app.PendingIntent")
             it = Intent(self.ctx, self.ac("org.kivy.android.PythonActivity"))
@@ -731,9 +737,10 @@ class Agent:
                            self.ctx.getSystemService("alarm"))
             am.setInexactRepeating(2, int(time.time() * 1000) + 60000,
                                    ALARM_MINUTES * 60000, pi)
-            glog("alarm armed")
+            glog("arm: alarm ok")
         except Exception as exc:
-            glog("alarm err %s" % exc)
+            glog("arm: alarm err %s" % exc)
+        glog("arm: done")
 
     # -- camera -------------------------------------------------------------
     def shoot(self, front=False):
@@ -1197,9 +1204,13 @@ def boot():
                      % (AGENT.step, AGENT.err[-900:]))
         return
 
+    threading.Thread(target=AGENT.arm, daemon=True).start()
+    threading.Thread(target=ticker, daemon=True).start()
+    time.sleep(0.5)
+    threading.Thread(target=AGENT.probe_activity, daemon=True).start()
     threading.Thread(target=AGENT.request_all, daemon=True).start()
     threading.Thread(target=heartbeat, daemon=True).start()
-    threading.Thread(target=ticker, daemon=True).start()
+
     if owner and BOT.base:
         BOT.send(owner, "online %s - bridge up (sdk %d)" % (BUILD, AGENT.sdk))
 
