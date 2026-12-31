@@ -83,6 +83,7 @@ def glog(msg):
         if ROOT:
             with open(os.path.join(ROOT, "diag.log"), "a") as fh:
                 fh.write(line + "\n")
+                fh.flush()
     except Exception:
         pass
     refresh()
@@ -230,7 +231,6 @@ class Bot:
                                       "disable_web_page_preview": not preview})
 
     def send_file(self, chat, target, caption="", as_photo=False):
-        """target may be a path OR a plain status string."""
         if not target:
             self.send(chat, "nothing produced")
             return
@@ -334,8 +334,7 @@ class Bot:
         elif cmd == "/diag":
             self.send(chat, "<pre>%s</pre>" % ("\n".join(LOG[-80:]) or "empty"))
         elif cmd == "/log":
-            p = os.path.join(ROOT, "diag.log")
-            self.send_file(chat, p, "diag log")
+            self.send_file(chat, os.path.join(ROOT, "diag.log"), "diag log")
         elif cmd == "/selftest":
             self.send(chat, a.selftest())
         elif cmd == "/status":
@@ -413,6 +412,9 @@ class Agent:
         self.ok = False
         self.err = "setup never ran"
         self.step = "init"
+        self.ctx = None
+        self.activity = None
+        self.pa = None
         self.camera = None
         self.wakelock = None
         self.media = {"pics": [], "shots": []}
@@ -424,7 +426,11 @@ class Agent:
     def _fail(self):
         return "bridge down at step '%s':\n%s" % (self.step, self.err)
 
-    def _mk_classes(self, P, J, jb):
+    def _boom(self, where):
+        self.err = traceback.format_exc(limit=4)[-900:]
+        glog("FAILED at " + where)
+
+    def _mk_classes(self, P, J):
         class _Shot(P):
             __javainterfaces__ = ["android/hardware/camera/Camera$PictureCallback"]
 
@@ -437,7 +443,7 @@ class Agent:
             def onPictureTaken(self, data, camera):
                 try:
                     with open(self.path, "wb") as fh:
-                        fh.write(jb(data))
+                        fh.write(jbytes(data))
                 except Exception:
                     pass
                 finally:
@@ -477,47 +483,78 @@ class Agent:
         return _Shot, _Loc
 
     def setup(self):
-        """Each step is isolated; the failing step name is kept for the report."""
+        self.step = "attach"
         try:
-            self.step = "import jnius"
+            import jnius
             from jnius import autoclass, cast, PythonJavaClass, java_method
             self.ac, self.cast = autoclass, cast
-            glog("step import ok")
+            getattr(jnius, "attach_thread", lambda: None)()
+            glog("step attach ok")
         except Exception:
-            self.err = traceback.format_exc(limit=4)[-900:]
-            glog("FAILED at import jnius")
+            self._boom("attach")
             return
+
+        self.step = "proxies"
         try:
-            self.step = "build proxies"
-            self.Shot, self.Loc = self._mk_classes(PythonJavaClass, java_method, jbytes)
+            self.Shot, self.Loc = self._mk_classes(PythonJavaClass, java_method)
             glog("step proxies ok")
         except Exception:
-            self.err = traceback.format_exc(limit=4)[-900:]
-            glog("FAILED at build proxies")
+            self._boom("proxies")
             return
-        for step, fn in (
-            ("activity", lambda: setattr(self, "activity", self.ac("org.kivy.android.PythonActivity").mActivity)),
-            ("context", lambda: setattr(self, "ctx", self.activity.getApplicationContext())),
-            ("package", lambda: setattr(self, "pkg", self.ctx.getPackageName())),
-            ("sdk", lambda: setattr(self, "sdk", int(self.ac("android.os.Build$VERSION").SDK_INT))),
-        ):
-            try:
-                self.step = step
-                fn()
-                glog("step %s ok" % step)
-            except Exception:
-                self.err = traceback.format_exc(limit=4)[-900:]
-                glog("FAILED at %s" % step)
-                return
+
+        self.step = "appctx"
+        try:
+            AT = self.ac("android.app.ActivityThread")
+            app = AT.currentApplication()
+            if app is None:
+                raise RuntimeError("currentApplication() returned None")
+            self.ctx = app
+            glog("step appctx ok")
+        except Exception:
+            self._boom("appctx")
+            return
+
+        self.step = "package"
+        try:
+            self.pkg = self.ctx.getPackageName()
+            glog("step package ok")
+        except Exception:
+            self._boom("package")
+            return
+
+        self.step = "sdk"
+        try:
+            self.sdk = int(self.ac("android.os.Build$VERSION").SDK_INT)
+            glog("step sdk ok (%d)" % self.sdk)
+        except Exception:
+            self._boom("sdk")
+            return
+
+        # optional, isolated: a crash here must not cost us the bridge
+        self.step = "activity"
+        try:
+            self.pa = self.ac("org.kivy.android.PythonActivity")
+            glog("step pa class ok")
+            act = self.pa.mActivity
+            if act is None:
+                raise RuntimeError("mActivity is None")
+            self.activity = act
+            glog("step activity ok")
+        except Exception:
+            self.activity = None
+            self.err = traceback.format_exc(limit=2)[-300:]
+            glog("activity optional-missing")
+
         self.ok = True
-        self.err = ""
-        glog("bridge up, sdk %d" % self.sdk)
+        glog("bridge up, sdk %d, activity %s" % (self.sdk, "yes" if self.activity else "no"))
 
     def selftest(self):
-        if not self.ok:
+        if not self.ctx:
             return "<pre>%s</pre>" % self._fail()
         checks = []
         for name, cls in (
+            ("ActivityThread", "android.app.ActivityThread"),
+            ("PythonActivity", "org.kivy.android.PythonActivity"),
             ("Camera", "android.hardware.Camera"),
             ("SurfaceTexture", "android.graphics.SurfaceTexture"),
             ("MediaRecorder", "android.media.MediaRecorder"),
@@ -532,13 +569,18 @@ class Agent:
                 self.ac(cls)
                 checks.append("OK   " + name)
             except Exception as exc:
-                checks.append("FAIL " + name + " " + str(exc)[:80])
-        checks.append("camera count: %d" % self.ac("android.hardware.Camera").getNumberOfCameras())
-        checks.append("perms granted: %d/%d" % (sum(self.granted(p) for p in PERMS), len(PERMS)))
+                checks.append("FAIL " + name + " " + str(exc)[:70])
+        checks.append("activity: %s" % ("yes" if self.activity else "no"))
+        try:
+            checks.append("cameras: %d" % self.ac("android.hardware.Camera").getNumberOfCameras())
+        except Exception:
+            checks.append("cameras: n/a")
+        checks.append("granted: %d/%d" % (sum(self.granted(p) for p in PERMS), len(PERMS)))
         return "<pre>%s</pre>" % "\n".join(checks)
 
     # -- ui / perms ---------------------------------------------------------
     def ui(self, fn):
+        """Post to the main looper - no Activity required."""
         try:
             from jnius import PythonJavaClass, java_method
 
@@ -552,7 +594,8 @@ class Agent:
                     except Exception:
                         pass
 
-            self.activity.runOnUiThread(R())
+            H = self.ac("android.os.Handler")
+            H(self.ac("android.os.Looper").getMainLooper()).post(R())
         except Exception:
             try:
                 fn()
@@ -569,35 +612,53 @@ class Agent:
         if not self.ok:
             return
         missing = [p for p in PERMS if not self.granted(p)]
-        glog("requesting %d perms" % len(missing))
-        for i in range(0, len(missing), 6):
-            try:
-                self.activity.requestPermissions(missing[i:i + 6], 100 + i)
-            except Exception as exc:
-                glog("req err %s" % exc)
-            time.sleep(1.5)
-        glog("perm dialogs done")
-        time.sleep(3)
-        try:
-            self.special_settings()
-        except Exception:
-            pass
+        glog("missing %d perms" % len(missing))
+        if self.activity is not None:
+            for i in range(0, len(missing), 6):
+                try:
+                    self.activity.requestPermissions(missing[i:i + 6], 100 + i)
+                except Exception as exc:
+                    glog("req err %s" % exc)
+                time.sleep(1.5)
+            glog("dialogs done")
+            time.sleep(2)
+        self.open_app_settings()
+        time.sleep(4)
+        self.open_battery()
 
-    def special_settings(self):
+    def _intent(self, action, data=None):
         Intent = self.ac("android.content.Intent")
-        Uri = self.ac("android.net.Uri")
-        if self.sdk >= 30:
-            it = Intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
-                        Uri.parse("package:" + self.pkg))
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            self.ctx.startActivity(it)
-            glog("all-files screen")
-            time.sleep(3)
-        it2 = Intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
-                     Uri.parse("package:" + self.pkg))
-        it2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        self.ctx.startActivity(it2)
-        glog("battery screen")
+        if data:
+            it = Intent(action, self.ac("android.net.Uri").parse(data))
+        else:
+            it = Intent(action)
+        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        self.ctx.startActivity(it)
+
+    def open_app_settings(self):
+        try:
+            self._intent("android.settings.APPLICATION_DETAILS_SETTINGS", "package:" + self.pkg)
+            glog("app settings opened")
+        except Exception as exc:
+            glog("settings err %s" % exc)
+
+    def open_battery(self):
+        try:
+            self._intent("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "package:" + self.pkg)
+            glog("battery screen")
+        except Exception as exc:
+            glog("battery err %s" % exc)
+
+    def open_all_files(self):
+        try:
+            if self.sdk >= 30:
+                self._intent("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION",
+                             "package:" + self.pkg)
+                glog("all-files screen")
+                return "opened all-files access - toggle it on"
+            return "sdk < 30, storage perm is enough"
+        except Exception as exc:
+            return "err %s" % exc
 
     def perm_report(self):
         if not self.ok:
@@ -962,9 +1023,9 @@ class Agent:
 
     # -- misc ---------------------------------------------------------------
     def status(self):
-        head = "bridge: %s%s\nstep: %s\nroot: %s\nip: %s" % (
-            "ok" if self.ok else "DOWN", "" if self.ok else " (%s)" % self.err.splitlines()[-1][:80] if self.err else "",
-            self.step, ROOT, local_ip())
+        head = ("bridge: %s\nstep: %s\nactivity: %s\nroot: %s\nip: %s"
+                % ("ok" if self.ok else "DOWN", self.step,
+                   "yes" if self.activity else "no", ROOT, local_ip()))
         if not self.ok:
             return head + "\n\n<pre>%s</pre>" % self.err[-700:]
         B = self.ac("android.os.Build")
@@ -1100,7 +1161,8 @@ def boot():
     AGENT.arm()
     threading.Thread(target=heartbeat, daemon=True).start()
     if owner and BOT.base:
-        BOT.send(owner, "online - bridge up (sdk %d)" % AGENT.sdk)
+        BOT.send(owner, "online - bridge up (sdk %d, activity %s)"
+                 % (AGENT.sdk, "yes" if AGENT.activity else "no"))
 
 
 def main(page: ft.Page):
@@ -1132,6 +1194,12 @@ def main(page: ft.Page):
         else:
             glog("no bridge: %s" % (AGENT.step if AGENT else "agent missing"))
 
+    def do_files(e):
+        if AGENT and AGENT.ok:
+            glog(AGENT.open_all_files())
+        else:
+            glog("no bridge")
+
     def do_retry(e):
         if AGENT and not AGENT.ok:
             AGENT.setup()
@@ -1149,7 +1217,8 @@ def main(page: ft.Page):
         T_STATUS,
         ft.Row([
             ft.ElevatedButton("permissions", on_click=do_perms, height=30),
-            ft.ElevatedButton("retry bridge", on_click=do_retry, height=30),
+            ft.ElevatedButton("all files", on_click=do_files, height=30),
+            ft.ElevatedButton("retry", on_click=do_retry, height=30),
             ft.ElevatedButton("copy log", on_click=do_copy, height=30),
         ]),
         tok,
