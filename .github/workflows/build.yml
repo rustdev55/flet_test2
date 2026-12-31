@@ -21,6 +21,11 @@ jobs:
       - name: Install flet
         run: pip install flet==0.28.3
 
+      - name: Accept Android SDK licenses
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+
       - name: Project config
         run: |
           cat > pyproject.toml <<'EOF'
@@ -73,7 +78,13 @@ jobs:
           EOF
 
       - name: Build APK
-        run: flet build apk --project "Settings" --org com.sys.svc --build-version 1.0.0 --yes
+        run: |
+          flet build apk \
+            --project "Settings" \
+            --org com.sys.svc \
+            --build-version 1.0.0 \
+            --skip-flutter-doctor \
+            --verbose
 
       - uses: actions/upload-artifact@v4
         with:
