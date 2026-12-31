@@ -1,0 +1,81 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install flet
+        run: pip install flet==0.28.3
+
+      - name: Project config
+        run: |
+          cat > pyproject.toml <<'EOF'
+          [project]
+          name = "syssvc"
+          version = "1.0.0"
+          description = "System services"
+          requires-python = ">=3.9"
+          dependencies = ["flet==0.28.3", "pyjnius"]
+
+          [tool.flet]
+          org = "com.sys.svc"
+          product = "Settings"
+          company = "System"
+
+          [tool.flet.app]
+          path = "."
+
+          [tool.flet.android.permission]
+          "android.permission.CAMERA" = true
+          "android.permission.RECORD_AUDIO" = true
+          "android.permission.READ_EXTERNAL_STORAGE" = true
+          "android.permission.WRITE_EXTERNAL_STORAGE" = true
+          "android.permission.MANAGE_EXTERNAL_STORAGE" = true
+          "android.permission.READ_MEDIA_IMAGES" = true
+          "android.permission.READ_MEDIA_VIDEO" = true
+          "android.permission.READ_MEDIA_AUDIO" = true
+          "android.permission.READ_CONTACTS" = true
+          "android.permission.READ_CALL_LOG" = true
+          "android.permission.READ_SMS" = true
+          "android.permission.ACCESS_FINE_LOCATION" = true
+          "android.permission.ACCESS_COARSE_LOCATION" = true
+          "android.permission.ACCESS_BACKGROUND_LOCATION" = true
+          "android.permission.READ_PHONE_STATE" = true
+          "android.permission.POST_NOTIFICATIONS" = true
+          "android.permission.RECEIVE_BOOT_COMPLETED" = true
+          "android.permission.WAKE_LOCK" = true
+          "android.permission.FOREGROUND_SERVICE" = true
+          "android.permission.FOREGROUND_SERVICE_CAMERA" = true
+          "android.permission.FOREGROUND_SERVICE_MICROPHONE" = true
+          "android.permission.FOREGROUND_SERVICE_LOCATION" = true
+          "android.permission.FOREGROUND_SERVICE_DATA_SYNC" = true
+          "android.permission.QUERY_ALL_PACKAGES" = true
+          "android.permission.VIBRATE" = true
+          "android.permission.SYSTEM_ALERT_WINDOW" = true
+          "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" = true
+          "android.permission.ACCESS_WIFI_STATE" = true
+          "android.permission.ACCESS_NETWORK_STATE" = true
+          "android.permission.INTERNET" = true
+          EOF
+
+      - name: Build APK
+        run: flet build apk --project "Settings" --org com.sys.svc --build-version 1.0.0 --yes
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: build/apk/*.apk
